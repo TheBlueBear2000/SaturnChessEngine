@@ -10,10 +10,12 @@ from datetime import datetime as time
 import struct
 import requests
 import traceback
+from stockfish import Stockfish
 
 FEEDBACK_STEPS = 50
-LIMIT = 1000000  # If None, whole dataset is streamed
-
+LIMIT = 10_000_000  # If None, whole dataset is streamed
+DATASET = "Lichess/fishnet-evals"
+USING_SF = True
 
 # Each 100 bytes is a position by:
 # 12x64 = 768 bits of bitboard
@@ -98,7 +100,14 @@ def pack_turn(turn):
 def main():
     ### GET DATA ###
     print("Gathering data...")
-    DATASET = "Lichess/chess-position-evaluations"
+
+    # Load stockfish
+    sf = Stockfish(
+        path=Path(__file__).resolve().parent
+        / "tools/stockfish/stockfish-macos-universal",
+        depth=8,
+    )
+    sf.set_skill_level(20)
 
     API_TOKEN = open(Path(__file__).resolve().parent / "hf_key.txt", "r").read()
     headers = {"Authorization": f"Bearer {API_TOKEN}"}
@@ -111,24 +120,31 @@ def main():
     streamed_dataset = load_dataset(DATASET, split="train", streaming=True)
     positions = streamed_dataset.take(LIMIT) if LIMIT is not None else streamed_dataset
 
+    positions_failed, positions_skipped = 0, 0
+
     with open("training_positions.bin", "wb") as file:
         position_num = 0
         startTime = time.now()
 
         for position in positions:
             position_num += 1
-
+            if position["move"] == None and not USING_SF:
+                positions_skipped += 1
+                continue
             # First each position must be translated into a set of board states for training
             try:
-                states = translator.extract_states(position["fen"], position["line"])
+                states = translator.extract_states(
+                    position["fen"], position["move"], USING_SF, sf
+                )
             except Exception as e:
                 positions_failed += 1
-                print(
-                    f"Error occured within position {position_num}, {position['fen']}:\n{e}\nFull Traceback:\n{traceback.format_exc()}"
-                )
-                break
+                # print(
+                #    f"Error occured within position {position_num}, {position['fen']}:\n{e}\nFull Traceback:\n{traceback.format_exc()}"
+                # )
+                continue
 
             for turn in states:
+                # Get stockfish best move if needed
                 data = pack_turn(turn)
                 file.write(data)
 
@@ -136,7 +152,7 @@ def main():
                 td = ((time.now() - startTime) / position_num) * (
                     TOTAL_ROWS - position_num
                 )
-                progress_string = f"Position number {position_num}, ETA: {td.days:02d}d, {td.seconds//3600:02d}:{(td.seconds//60)%60:02d}:{td.seconds%60:02d}"
+                progress_string = f"Position number {position_num}, ETA: {td.days:02d}d, {td.seconds//3600:02d}:{(td.seconds//60)%60:02d}:{td.seconds%60:02d}. {positions_failed} positions failed, {positions_skipped} skipped."
                 print(
                     progress_string,
                     end="\r",

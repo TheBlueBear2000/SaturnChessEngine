@@ -3,27 +3,41 @@ import saturn_shared as saturn_shared
 import re
 
 
-def extract_states(fen: str, line: str):
+def extract_states(fen: str, moves: str, using_sf: bool, sf):
+    # Can take a series of moves or just a single move
     output = []
+    if using_sf:
+        sf.set_fen_position(fen)
+
+    moves_list = moves.split() if moves != None else [None]
+    last_move = len(moves_list) - 1
     info = translate_fen(fen)
+
     board = saturn_shared.Board(info["bitboard"], info["metadata"])
     whiteMove = True
-    for move in line.split():
+    for i, move in enumerate(moves_list):
+        if using_sf:
+            move_used = sf.get_best_move()
+        else:
+            move_used = move
         output.append(
             {
                 "board": board.getBoardCopy(),
                 "params": board.getParams(),
-                "move": move.upper(),
+                "move": move_used.upper(),
                 "whiteMove": whiteMove,
             }
         )
         # Update board after recording previous position, so that each move corresponds to previous board state
 
-        try:
-            board.update(move.upper())
-        except Exception as e:
-            print(board.render(), "\n", fen, line, "\n", e)
-        whiteMove = not whiteMove
+        # Dont update board after last move played
+        if i < last_move:
+            try:
+                board.update(move.upper())
+                sf.make_moves_from_current_position([move])
+            except Exception as e:
+                print(board.render(), "\n", fen, line, "\n", e)
+            whiteMove = not whiteMove
 
     return output
 
@@ -35,9 +49,13 @@ def extract_fen(fen):
         \s+
         ([wb])                  # Active colour
         \s+
-        (K?Q?k?q? | -)          # Castling rights
+        (K?Q?k?q?|-)           # Castling rights
         \s+
         ([a-h][36]|-)           # En passant target
+        \s+
+        (\d+)                   # Halfmove clock
+        \s+
+        (\d+)                   # Fullmove number
         $
         """,
         re.VERBOSE,
