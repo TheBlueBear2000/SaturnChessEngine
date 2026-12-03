@@ -14,7 +14,7 @@ BASE = Path(__file__).resolve().parent
 
 ### CONFIG ###
 DATA_FILE = BASE / "training_positions.bin"
-BATCH_SIZE = 32
+BATCH_SIZE = 256
 EPOCHS = 1
 SHUFFLE_CHUNK = 100_000  # records held in RAM and shuffled at a time (~10 MB)
 FEEDBACK_STEPS = 50  # batches between progress prints / loss samples
@@ -74,8 +74,9 @@ def unpack_params(meta):
 print("Loading model...")
 with open(BASE / "allowed_moves.json", "r") as file:
     allowed_moves = json.load(file)
-n_outputs = len(allowed_moves)
-model = SaturnNetwork(n_outputs)
+
+model = SaturnNetwork()
+
 optimizer = torch.optim.AdamW(model.parameters(), lr=0.0001, weight_decay=0.01)
 
 # Lookup table: (from | to << 6) -> index in allowed_moves, or -1

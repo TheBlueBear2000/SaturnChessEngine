@@ -17,7 +17,7 @@ class Engine:
             self.moves_list = json.load(file)
 
         # Number of outputs is equal to the number of moves listed in allowed_moves
-        self.model = SaturnNetwork(len(self.moves_list))
+        self.model = SaturnNetwork()
         self.model.load_state_dict(
             # torch.load("models/final_saturn_weights.pth")
             torch.load(
