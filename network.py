@@ -60,8 +60,8 @@ class SaturnNetwork(nn.Module):
     def __init__(
         self,
         n_outputs=1792,
-        target_params=2_100_000,
-        target_encoder_params=265_000,
+        target_params=5_100_000,
+        target_encoder_params=565_000,
         input_channels=12,
         n_params=13,
         d_model=128,
