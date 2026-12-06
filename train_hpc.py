@@ -66,7 +66,7 @@ SCRIPT_START = tm.monotonic()
 ### CONFIG ###
 DATA_FILE = Path(os.environ.get("SATURN_DATA", BASE / "training_positions.bin"))
 BATCH_SIZE = 256  # PER GPU
-EPOCHS = 1
+EPOCHS = 3
 SHUFFLE_CHUNK = 100_000  # records shuffled together at a time (~10 MB)
 FEEDBACK_STEPS = 50  # batches between progress prints / loss samples
 CHECKPOINT_FRACTION = 25  # save every 1/25th (4%) of total steps
