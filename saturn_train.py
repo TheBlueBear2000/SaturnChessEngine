@@ -172,7 +172,7 @@ for epoch in range(EPOCHS):
         if step % FEEDBACK_STEPS == 0:
             td = ((time.now() - training_start_time) / step) * (TOTAL_STEPS - step)
             progress_string = (
-                f"Epoch {epoch + 1}/{EPOCHS}, step {step}/{TOTAL_STEPS}, "
+                f"Epoch {epoch + 1}/{EPOCHS}, batch {step}/{TOTAL_STEPS}, "
                 f"ETA: {td.days:02d}d, {td.seconds//3600:02d}:{(td.seconds//60)%60:02d}:{td.seconds%60:02d}, "
                 f"Current loss: {loss.item():.4f}{20*' '}"
             )

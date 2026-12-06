@@ -54,4 +54,5 @@ class SaturnClient(BaseEngine):
         The engine is expected to function in accordance with the rules, no
         further validation is performed.
         """
+        print(f"Playing mode: {_move}")
         self.engine.playMove(_move)

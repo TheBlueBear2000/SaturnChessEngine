@@ -1,1 +1,1 @@
-Epoch 1/1, step 200/39059, ETA: 00d, 17:23:34, Current loss: 7.0341                    
+Epoch 1/1, step 38950/39059, ETA: 00d, 00:03:19, Current loss: 4.6217                    

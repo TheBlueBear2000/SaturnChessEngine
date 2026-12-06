@@ -373,8 +373,20 @@ class Board:
             backupBoard = self.getBoardCopy()
             backupParams = self.getParams()
 
+        # Capture
+        if self.identifyChannelFromPos(endPos) != None:
+            self.takePiece(endPos)
+
+        # En Passant
+        if self.previousMovePawnPushedFile == endPos.file and (
+            (self.whiteMove and pieceChannel == 0 and endPos.rank == 5)
+            or ((not self.whiteMove) and pieceChannel == 6 and endPos.rank == 2)
+        ):
+            takePos = Position(endPos.file, startPos.rank, fromPositionParts=True)
+            self.takePiece(takePos)
+
+        # Castling - (move rooks first)
         castled = False
-        # Castling - move rooks first
         if pieceChannel == 5:  # White Castle
             if self.whiteCanLongCastle and (
                 endPos.file == File.C or endPos.file == File.A
@@ -429,18 +441,6 @@ class Board:
             self.blackCanLongCastle = False
         elif endPos == Position("H", 8):
             self.blackCanShortCastle = False
-
-        # Capture
-        if self.identifyChannelFromPos(endPos) != None:
-            self.takePiece(endPos)
-
-        # En Passant derivation check
-        if self.previousMovePawnPushedFile == endPos.file and (
-            (self.whiteMove and pieceChannel == 0 and endPos.rank == 5)
-            or ((not self.whiteMove) and pieceChannel == 6 and endPos.rank == 2)
-        ):
-            takePos = Position(endPos.file, startPos.rank, fromPositionParts=True)
-            self.takePiece(takePos)
 
         # Standard Move
         if not castled:  # Castling moves king already
