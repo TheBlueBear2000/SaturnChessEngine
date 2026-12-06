@@ -8,3 +8,4 @@ models/**
 hf_key.txt
 training_positions.bin
 tools/stockfish/*
+progress.txt
