@@ -4,7 +4,6 @@ pyproject.toml
 __pycache__/*
 .DS_Store
 models/**
-!models/final_saturn_weights.pth
 hf_key.txt
 training_positions.bin
 tools/stockfish/*
