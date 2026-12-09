@@ -1,1 +1,1 @@
-Epoch 1/1, batch 750/39059, ETA: 02d, 04:34:17, Current loss: 6.7149                    
+Epoch 1/1, batch 900/39059, ETA: 02d, 04:03:04, Current loss: 6.7039                    
