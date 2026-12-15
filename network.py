@@ -2,6 +2,44 @@ import math
 import torch
 import torch.nn as nn
 
+# ---- Layout assumptions: verify with the check in section 2 ----
+TURN_IDX = 4  # params[:, 4] = white to move
+CASTLE_SWAP = [2, 3, 0, 1]  # params[:, 0:4]: swap the white pair with the black pair
+COLOR_SWAP = list(range(6, 12)) + list(
+    range(6)
+)  # channels 0-5 = white pieces, 6-11 = black
+BOARD_IS_ROTATED = True  # token t holds square 63 - t (bit i == square i, a1 = 0)
+
+
+def build_move_tables(allowed_moves, board_is_rotated=BOARD_IS_ROTATED):
+    """For every allowed move, the index into the flattened 64x64 (from-token, to-token)
+    logit grid, for white-to-move and for black-to-move (mirrored) positions."""
+
+    def sq(s):  # "e2" -> 12, a1 = 0
+        return (ord(s[0]) - 97) + (int(s[1]) - 1) * 8
+
+    frm = torch.tensor([sq(m.lower()[0:2]) for m in allowed_moves])
+    to = torch.tensor([sq(m.lower()[2:4]) for m in allowed_moves])
+    tok = (lambda s: 63 - s) if board_is_rotated else (lambda s: s)
+
+    white_idx = tok(frm) * 64 + tok(to)
+    # Flipping the rank axis of the (8,8) grid maps token t -> t ^ 56
+    black_idx = (tok(frm) ^ 56) * 64 + (tok(to) ^ 56)
+    return white_idx, black_idx
+
+
+def normalise_inputs(image, params):
+    """Return inputs in the side-to-move-is-white frame, plus the white-to-move mask."""
+    white = params[:, TURN_IDX] > 0.5
+    flipped = image[:, COLOR_SWAP].flip(dims=[2])
+    image = torch.where(white.view(-1, 1, 1, 1), image, flipped)
+
+    p_black = params.clone()
+    p_black[:, 0:4] = params[:, CASTLE_SWAP]
+    p_black[:, TURN_IDX] = 1.0
+    params = torch.where(white.view(-1, 1), params, p_black)
+    return image, params, white
+
 
 def split_encoder_budget(
     target_encoder_params, input_channels, n_params, board_cells=64, param_fraction=None
@@ -36,8 +74,29 @@ def calculate_param_encoder_width(target_params, n_params, d_model=128, multiple
 def normalise_image(image, params):
     # image: (B, C, 8, 8), params: (B, n_params); params[:, 5] is whiteMove.
     # Mirror (flip ranks) only the samples where the model plays black.
-    white_move = params[:, 5].bool().view(-1, 1, 1, 1)
+    white_move = params[:, 4].bool().view(-1, 1, 1, 1)
     return torch.where(white_move, image, image.flip(dims=[2]))
+
+
+class AttentionPolicyHead(nn.Module):
+    """logit[from, to] = q(from-square token) . k(to-square token), then pick the legal-move-list entries."""
+
+    def __init__(self, d_model, d_qk, white_idx, black_idx):
+        super().__init__()
+        self.q = nn.Linear(d_model, d_qk)
+        self.k = nn.Linear(d_model, d_qk)
+        self.scale = 1.0 / math.sqrt(d_qk)
+        self.register_buffer("white_idx", white_idx, persistent=False)
+        self.register_buffer("black_idx", black_idx, persistent=False)
+
+    def forward(self, squares, white):
+        # squares: (B, 64, d_model), in the normalised frame
+        grid = (
+            torch.einsum("bfd,btd->bft", self.q(squares), self.k(squares)) * self.scale
+        )
+        grid = grid.flatten(1)  # (B, 4096)
+        idx = torch.where(white[:, None], self.white_idx[None], self.black_idx[None])
+        return grid.gather(1, idx)  # (B, n_moves), absolute move order
 
 
 class ResidualBlock(nn.Module):
@@ -59,42 +118,35 @@ class ResidualBlock(nn.Module):
 class SaturnNetwork(nn.Module):
     def __init__(
         self,
-        n_outputs=1792,
         target_params=5_100_000,
         target_encoder_params=565_000,
         input_channels=12,
         n_params=13,
-        d_model=128,
-        n_heads=4,
-        dropout=0.1,
-        param_fraction=None,  # share of encoder budget for the 1D branch (None = by input size)
+        d_model=256,
+        n_heads=8,
+        d_qk=64,
+        dropout=0.0,
+        n_layers=None,  # None = derive from target_params; an int overrides it
+        param_fraction=None,
     ):
         super().__init__()
 
-        # ENCODER BUDGET SPLIT (2D board branch + 1D parameter branch)
         cnn_budget, param_budget = split_encoder_budget(
             target_encoder_params,
             input_channels,
             n_params,
             param_fraction=param_fraction,
         )
-        # The CNN's projection already includes d_model; param MLP's final layer is
-        # sized inside its own formula, so each branch is solved independently.
-
         encoder_width = calculate_encoder_width(
             cnn_budget, input_channels, d_model, multiple=8
         )
         param_hidden = calculate_param_encoder_width(
             param_budget, n_params, d_model, multiple=8
         )
-        self.encoder_width = encoder_width
-        self.param_hidden = param_hidden
+        self.encoder_width, self.param_hidden = encoder_width, param_hidden
 
-        # 2D branch
         self.cnn = nn.Sequential(
-            nn.Conv2d(
-                input_channels, encoder_width, kernel_size=3, padding=1, bias=False
-            ),
+            nn.Conv2d(input_channels, encoder_width, 3, padding=1, bias=False),
             nn.BatchNorm2d(encoder_width),
             nn.ReLU(inplace=True),
             ResidualBlock(encoder_width),
@@ -104,36 +156,20 @@ class SaturnNetwork(nn.Module):
         self.board_projection = nn.Sequential(
             nn.Conv2d(encoder_width, d_model, kernel_size=1), nn.ReLU(inplace=True)
         )
-
-        # 1D branch (now scalable)
         self.param_fc = nn.Sequential(
             nn.Linear(n_params, param_hidden),
             nn.ReLU(inplace=True),
             nn.Linear(param_hidden, d_model),
         )
 
-        # REMAINING PARAMETER BUDGET
-        fixed_backbone_params = (
-            64 * d_model  # Positional embeddings
-            + d_model  # CLS token
-            + 2 * d_model  # Transformer norm
-        )  # (parameter embedding is now part of encoder_params)
-
-        head_params = n_outputs * d_model + 4 * d_model + 4
-
-        encoder_params = (
-            sum(p.numel() for p in self.cnn.parameters())
-            + sum(p.numel() for p in self.board_projection.parameters())
-            + sum(p.numel() for p in self.param_fc.parameters())
+        # ---- transformer depth ----
+        fixed_backbone_params = 64 * d_model + d_model + 2 * d_model
+        head_params = 2 * (d_model * d_qk + d_qk) + 4 * d_model + 4
+        encoder_params = sum(
+            p.numel()
+            for m in (self.cnn, self.board_projection, self.param_fc)
+            for p in m.parameters()
         )
-
-        remaining_params = (
-            target_params - encoder_params - fixed_backbone_params - head_params
-        )
-        if remaining_params <= 0:
-            raise ValueError("Parameter budget is too small.")
-
-        # TRANSFORMER
         dim_feedforward = d_model * 4
         layer_params = (
             4 * d_model**2
@@ -141,11 +177,18 @@ class SaturnNetwork(nn.Module):
             + 9 * d_model
             + dim_feedforward
         )
-        self.n_layers = int(max(1, remaining_params // layer_params))
+
+        if n_layers is None:
+            remaining = (
+                target_params - encoder_params - fixed_backbone_params - head_params
+            )
+            if remaining <= 0:
+                raise ValueError("Parameter budget is too small.")
+            n_layers = max(1, remaining // layer_params)
+        self.n_layers = int(n_layers)
 
         self.position_embedding = nn.Parameter(torch.randn(1, 64, d_model) * 0.02)
         self.cls_token = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
-
         self.transformer_layers = nn.ModuleList(
             [
                 nn.TransformerEncoderLayer(
@@ -162,36 +205,34 @@ class SaturnNetwork(nn.Module):
         )
         self.transformer_norm = nn.LayerNorm(d_model)
 
-        # OUTPUT HEADS
-        self.move_embedding = nn.Embedding(n_outputs, d_model)
+        with open(Path(__file__).resolve().parent / "allowed_moves.json", "r") as file:
+            allowed_moves = json.load(file)
+        white_idx, black_idx = build_move_tables(allowed_moves)
+        self.policy_head = AttentionPolicyHead(d_model, d_qk, white_idx, black_idx)
         self.category_head = nn.Linear(d_model, 4)
 
-        # REPORTING
         self.encoder_params = encoder_params
         self.total_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
 
     def forward(self, raw_image, params):
-        image = normalise_image(raw_image, params)
-        batch_size = image.shape[0]
+        image, params, white = normalise_inputs(raw_image, params)
+        B = image.shape[0]
 
-        x = self.cnn(image)
-        x = self.board_projection(x)
-        x = x.flatten(2).transpose(1, 2)
-        x = x + self.position_embedding
+        x = self.board_projection(self.cnn(image))
+        x = x.flatten(2).transpose(1, 2) + self.position_embedding
 
         p = self.param_fc(params)
-        cls = self.cls_token.expand(batch_size, -1, -1) + p.unsqueeze(1)
+        cls = self.cls_token.expand(B, -1, -1) + p.unsqueeze(1)
         x = torch.cat([cls, x], dim=1)
 
         for layer in self.transformer_layers:
             x = layer(x)
         x = self.transformer_norm(x)
 
-        position = x[:, 0, :]
-        move_embeddings = self.move_embedding.weight
-        move_logits = (position @ move_embeddings.T) / math.sqrt(
-            move_embeddings.shape[-1]
-        )
-        category_logits = self.category_head(position)
-
+        move_logits = self.policy_head(
+            x[:, 1:], white
+        )  # already in absolute move order
+        category_logits = self.category_head(
+            x[:, 0]
+        )  # promotion piece: colour-independent
         return move_logits, category_logits
