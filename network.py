@@ -2,8 +2,9 @@ import math
 import torch
 import torch.nn as nn
 from pathlib import Path
+import json
 
-# ---- Layout assumptions: verify with the check in section 2 ----
+# Constants for board rotation
 TURN_IDX = 4  # params[:, 4] = white to move
 CASTLE_SWAP = [2, 3, 0, 1]  # params[:, 0:4]: swap the white pair with the black pair
 COLOR_SWAP = list(range(6, 12)) + list(
