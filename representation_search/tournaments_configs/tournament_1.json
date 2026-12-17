@@ -1,0 +1,109 @@
+{
+    "round": 1,
+    "competitors": [
+        {
+            "name": "plain", 
+            "reps": []
+        },
+        {
+            "name": "seperate_control_heatmap", 
+            "reps": ["seperate_control_heatmap"]
+        },
+        {
+            "name": "combined_control_heatmap", 
+            "reps": ["combined_control_heatmap"]
+        },
+        {
+            "name": "seperate_beam_heatmap", 
+            "reps": ["seperate_beam_heatmap"]
+        },
+        {
+            "name": "combined_beam_heatmap", 
+            "reps": ["combined_beam_heatmap"]
+        },
+        {
+            "name": "lowest_material_heatmap", 
+            "reps": ["lowest_material_heatmap"]
+        },
+        {
+            "name": "separate_total_material_heatmap", 
+            "reps": ["separate_total_material_heatmap"]
+        },
+        {
+            "name": "combined_total_material_heatmap", 
+            "reps": ["combined_total_material_heatmap"]
+        },
+        {
+            "name": "material_diff", 
+            "reps": ["material_diff"]
+        },
+        {
+            "name": "total_material", 
+            "reps": ["total_material"]
+        },
+        {
+            "name": "squares_control_diff", 
+            "reps": ["squares_control_diff"]
+        },
+        {
+            "name": "total_control_diff", 
+            "reps": ["total_control_diff"]
+        },
+        {
+            "name": "pp3wide", 
+            "reps": ["pp3wide"]
+        },
+        {
+            "name": "king_escape_squares", 
+            "reps": ["king_escape_squares"]
+        },
+        {
+            "name": "piece_defence_num", 
+            "reps": ["piece_defence_num"]
+        },
+        {
+            "name": "piece_defence_material", 
+            "reps": ["piece_defence_material"]
+        },
+        {
+            "name": "passed_pawn_map", 
+            "reps": ["passed_pawn_map"]
+        },
+        {
+            "name": "mobility_by_piece_type", 
+            "reps": ["mobility_by_piece_type"]
+        },
+        {
+            "name": "hanging_pieces_heatmap", 
+            "reps": ["hanging_pieces_heatmap"]
+        },
+        {
+            "name": "pin_heatmap", 
+            "reps": ["pin_heatmap"]
+        },
+        {
+            "name": "isolated_pawn_heatmap", 
+            "reps": ["isolated_pawn_heatmap"]
+        },
+        {
+            "name": "doubled_pawn_heatmap", 
+            "reps": ["doubled_pawn_heatmap"]
+        },
+        {
+            "name": "pawn_protection_heatmap", 
+            "reps": ["pawn_protection_heatmap"]
+        },
+        {
+            "name": "outpost_heatmap", 
+            "reps": ["outpost_heatmap"]
+        },
+        {
+            "name": "open_files", 
+            "reps": ["open_files"]
+        },
+        {
+            "name": "king_distance_heatmap", 
+            "reps": ["king_distance_heatmap"]
+        }
+    ]
+}

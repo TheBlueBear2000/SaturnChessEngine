@@ -3,7 +3,7 @@ from util import mask_to_bitmap
 from enum import Enum
 
 CHANNEL_ORDER = ["R", "N", "B", "Q", "K"]
-CHANNEL_VALUES = [1, 5, 3, 3, 10]  # Includes pawn at start, excludes king at end
+CHANNEL_VALUES = [1, 5, 3, 3, 9]  # Includes pawn at start, excludes king at end
 
 
 class File(Enum):
@@ -35,12 +35,16 @@ class Position:
         return self.file == other.file and self.rank == other.rank
 
     def isBishopAligned(self, otherPos):
+        if self == otherPos:
+            return False
         return (
             self.rank + self.file.value == otherPos.rank + otherPos.file.value
             or self.rank - self.file.value == otherPos.rank - otherPos.file.value
         )
 
     def isRookAligned(self, otherPos):
+        if self == otherPos:
+            return False
         return otherPos.file == self.file or otherPos.rank == self.rank
 
     def isKnightAligned(self, otherPos):
@@ -54,6 +58,8 @@ class Position:
         )
 
     def isKingAligned(self, otherPos):
+        if self == otherPos:
+            return False
         return (
             abs(self.rank - otherPos.rank) <= 1
             and abs(self.file.value - otherPos.file.value) <= 1
@@ -330,8 +336,8 @@ class Board:
             promoteTo,
         )
 
-    def getBoard(self):
-        return self.state, {self.whiteCanLongCastle}
+    def getGameState(self):
+        return (self.state, self.getParams())
 
     def getParams(self):
         return {
@@ -478,8 +484,10 @@ class Board:
         pos: Position,
         board=None,
         quitAtOne: bool = False,
-        forTake: bool = True,
+        forTake: bool = True,  # Only matters for pawns, are we checking moves or captures
         flip: bool = False,
+        check_white_pieces: bool = None,
+        ignore_interference: bool = False,
     ):
         if board == None:
             board = self
@@ -489,7 +497,13 @@ class Board:
 
         attackingShortlist = []
 
-        checkingWhite = (not board.whiteMove) if flip else board.whiteMove
+        # Allow to be overriden
+        checkingWhite = (
+            check_white_pieces
+            if check_white_pieces != None
+            else ((not board.whiteMove) if flip else board.whiteMove)
+        )
+
         attackingPieces = board.state[:6] if checkingWhite else board.state[6:]
 
         # Pawns
@@ -528,29 +542,40 @@ class Board:
 
         # Rooks
         for rook in board.getMaskPositions(attackingPieces[1]):
-            if board.rookCanMoveToPos(rook, pos, flip):
+            if (
+                ignore_interference and pos.isRookAligned(rook)
+            ) or board.rookCanMoveToPos(rook, pos, flip):
                 attackingShortlist.append(rook)
                 if quitAtOne:
                     return True
 
         # Knights
         for knight in board.getMaskPositions(attackingPieces[2]):
-            if board.knightCanMoveToPos(knight, pos, flip):
+            if (
+                ignore_interference and pos.isKnightAligned(knight)
+            ) or board.knightCanMoveToPos(knight, pos, flip):
                 attackingShortlist.append(knight)
                 if quitAtOne:
                     return True
 
         # Bishops
         for bishop in board.getMaskPositions(attackingPieces[3]):
-            if board.bishopCanMoveToPos(bishop, pos, flip):
+            if (
+                ignore_interference and pos.isBishopAligned(bishop)
+            ) or board.bishopCanMoveToPos(bishop, pos, flip):
                 attackingShortlist.append(bishop)
                 if quitAtOne:
                     return True
 
         # Queens
         for queen in board.getMaskPositions(attackingPieces[4]):
-            if board.bishopCanMoveToPos(queen, pos, flip) or board.rookCanMoveToPos(
-                queen, pos, flip
+            if (
+                (
+                    ignore_interference
+                    and (pos.isRookAligned(queen) or pos.isBishopAligned(queen))
+                )
+                or board.bishopCanMoveToPos(queen, pos, flip)
+                or board.rookCanMoveToPos(queen, pos, flip)
             ):
                 attackingShortlist.append(queen)
                 if quitAtOne:
@@ -558,7 +583,9 @@ class Board:
 
         # King
         king = board.getMaskPositions(attackingPieces[5])[0]
-        if board.kingCanMoveToPos(king, pos, flip):
+        if (ignore_interference and pos.isKingAligned(king)) or board.kingCanMoveToPos(
+            king, pos, flip
+        ):
             attackingShortlist.append(king)
             if quitAtOne:
                 return True

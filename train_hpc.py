@@ -1,41 +1,31 @@
 """
-Saturn training script, HPC edition.
+Saturn training script, HPC edition, with pluggable input representations.
 
 Features
   * Multi-GPU / multi-node data parallelism (DistributedDataParallel). Also runs
     unchanged as a plain single-process script on one GPU or CPU.
-  * Parallel data loading: DataLoader worker processes unpack the bitboards while
-    the GPU trains.
+  * Parallel data loading: DataLoader worker processes unpack the bitboards and
+    evaluate the extra representations while the GPU trains.
+  * Extra representations: channel reps add (8, 8) planes to the 12 default ones,
+    value reps add scalars to the 13 default params. Each model is saved under
+    models/<name>/ together with a config.json describing its inputs.
   * Resume from a checkpoint (step number is parsed from the file name), or
-    `--resume latest` to pick up the newest checkpoint automatically.
+    `--resume latest` to pick up the newest checkpoint of this model.
   * Saves a checkpoint shortly before the scheduler's time limit (and on
     SIGTERM / SIGINT / SIGUSR1), so no more than a few steps are ever lost.
 
+main(representations_strings, name) returns True if training completed and
+False if it stopped early (time limit / signal).
+
 Example SLURM script (one node, 4 GPUs):
 
-    #!/bin/bash
-    #SBATCH --nodes=1
-    #SBATCH --gres=gpu:4
-    #SBATCH --cpus-per-task=32
-    #SBATCH --time=24:00:00
-    torchrun --standalone --nproc_per_node=4 train_hpc.py --resume latest
-
-Re-submitting the same script continues where the last job stopped, because
-`--resume latest` starts fresh if no checkpoint exists yet.
-
-Multi-node (inside the sbatch script, 1 task per node):
-
-    head=$(scontrol show hostnames $SLURM_JOB_NODELIST | head -n1)
-    srun torchrun --nnodes=$SLURM_NNODES --nproc_per_node=4 \
-         --rdzv_backend=c10d --rdzv_endpoint=$head:29500 \
-         train_hpc.py --resume latest
+    torchrun --standalone --nproc_per_node=4 train_hpc_reps.py --resume latest
 
 Note: BATCH_SIZE is *per GPU*; the effective batch is BATCH_SIZE * world size.
-You may want to scale the learning rate accordingly.
 """
 
 
-def main():
+def main(representations_strings=[], name="default"):
     import argparse
     import json
     import os
@@ -60,7 +50,9 @@ def main():
     from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
     from network import SaturnNetwork
+    import tournament_helpers as tourn_hlps
     from util import mask_to_bitmap
+    from saturn_shared import Board
 
     BASE = Path(__file__).resolve().parent
     SCRIPT_START = tm.monotonic()
@@ -68,14 +60,24 @@ def main():
     ### CONFIG ###
     DATA_FILE = Path(os.environ.get("SATURN_DATA", BASE / "training_positions.bin"))
     BATCH_SIZE = 256  # PER GPU
-    EPOCHS = 3
+    EPOCHS = 1
     SHUFFLE_CHUNK = 100_000  # records shuffled together at a time (~10 MB)
     FEEDBACK_STEPS = 50  # batches between progress prints / loss samples
     CHECKPOINT_FRACTION = 25  # save every 1/25th (4%) of total steps
     STOP_CHECK_STEPS = 10  # how often all ranks agree on "should we stop now?"
     SAFETY_MARGIN = 180  # seconds before the time limit at which we save and quit
     SEED = 1234
-    PARAM_SIZE = 13  # 4 castling + 1 turn + 8 en-passant file one-hot <-- must match SaturnNetwork
+    DEFAULT_CHANNELS = 12
+    DEFAULT_PARAMS = 13
+
+    # Prepare alternative representations
+    all_reps = tourn_hlps.reps_strings_to_functions(representations_strings)
+    CHANNELS_SIZE, PARAM_SIZE, channel_reps, value_reps = (
+        tourn_hlps.count_channels_and_values_and_filter(all_reps)
+    )
+    EXTRA_C = CHANNELS_SIZE - DEFAULT_CHANNELS
+    EXTRA_V = PARAM_SIZE - DEFAULT_PARAMS
+    HAS_REPS = bool(channel_reps or value_reps)
 
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -93,7 +95,7 @@ def main():
     parser.add_argument(
         "--workers", type=int, default=None, help="data loader workers per GPU"
     )
-    args = parser.parse_args()
+    args, _ = parser.parse_known_args()
     EPOCHS = args.epochs
 
     ### DISTRIBUTED SETUP ###
@@ -135,14 +137,31 @@ def main():
         if IS_MAIN:
             print(*a, **k)
 
-    log("Starting...")
+    log(f"Starting model '{name}'...")
     log(
         f"World size {WORLD}, device {device}, {NUM_WORKERS} loader workers/rank, "
         f"bf16 autocast: {USE_AMP}"
     )
+    log(
+        f"Representations: {representations_strings} -> "
+        f"{CHANNELS_SIZE} channels ({EXTRA_C} extra), {PARAM_SIZE} params ({EXTRA_V} extra)"
+    )
 
-    (BASE / "models").mkdir(exist_ok=True)
-    (BASE / "plots").mkdir(exist_ok=True)
+    # Everything for this model lives in models/<name>/
+    MODEL_DIR = BASE / "models" / name
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    if IS_MAIN:
+        with open(MODEL_DIR / "config.json", "w") as f:
+            json.dump(
+                {
+                    "name": name,
+                    "representations": list(representations_strings),
+                    "channels_size": CHANNELS_SIZE,
+                    "param_size": PARAM_SIZE,
+                },
+                f,
+                indent=2,
+            )
 
     CE = nn.CrossEntropyLoss()
 
@@ -150,7 +169,7 @@ def main():
     STOP_REQUESTED = False
 
     def _on_signal(signum, frame):
-        global STOP_REQUESTED
+        nonlocal STOP_REQUESTED
         STOP_REQUESTED = True
 
     for _s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
@@ -223,7 +242,7 @@ def main():
         return bits.astype(np.float32).reshape(-1, 12, 8, 8)
 
     def unpack_params(meta):
-        """(B,) uint32 -> (B, PARAM_SIZE) float32."""
+        """(B,) uint32 -> (B, 13) float32 (the default params)."""
         meta = meta.astype(np.int64)
         white = meta & 1
         castling = (meta >> 1) & 0xF
@@ -242,6 +261,72 @@ def main():
         return np.concatenate(
             [np.stack(cols, axis=1).astype(np.float32), ep_onehot], axis=1
         )
+
+    ### RECORD -> BOARD -> EXTRA REPRESENTATIONS ###
+    # A record's 12 bitboards are the Board's `state` list, in the Board's own order
+    # (white P,R,N,B,Q,K then black P,R,N,B,Q,K); the meta word holds the rest.
+    # ASSUMPTION to verify: the castling bits of meta, high to low, are
+    #   white long, white short, black long, black short
+    # i.e. the same order Board stores them and unpack_params feeds them to the model.
+    # Board.whiteScore / blackScore are not stored in records and stay 0.
+    def record_to_board(bb, meta):
+        """One record (12 bitboards + meta) -> Board."""
+        meta = int(meta)
+        c = (meta >> 1) & 0xF
+        ep = (meta >> 5) & 0xF  # 8 = none
+        return Board(
+            bitboard=[int(x) for x in bb],  # plain Python ints, not numpy uint64
+            metadata={
+                "castling": (
+                    bool((c >> 3) & 1),  # white long
+                    bool((c >> 2) & 1),  # white short
+                    bool((c >> 1) & 1),  # black long
+                    bool(c & 1),  # black short
+                ),
+                "previousMovePawnPushedFile": ep if ep < 8 else None,
+                "whiteMove": bool(meta & 1),
+            },
+        )
+
+    def eval_reps(board):
+        """Evaluate every extra rep on one board.
+        Channel reps return a list of 2D (8, 8) int arrays (one plane each);
+        value reps return a list of numbers.
+        Returns ((EXTRA_C, 8, 8), (EXTRA_V,)) float32. Reps must not modify the board.
+        """
+        planes = []
+        for f in channel_reps:
+            for plane in f(board):
+                plane = np.asarray(plane, dtype=np.float32)
+                if plane.shape != (8, 8):
+                    raise ValueError(
+                        f"Channel rep {getattr(f, '__name__', f)} returned a plane of "
+                        f"shape {plane.shape}; expected (8, 8)."
+                    )
+                planes.append(plane)
+        vals = []
+        for f in value_reps:
+            vals.extend(
+                np.atleast_1d(np.asarray(f(board), dtype=np.float32))
+                .reshape(-1)
+                .tolist()
+            )
+        c = np.stack(planes) if planes else np.zeros((0, 8, 8), np.float32)
+        v = np.asarray(vals, dtype=np.float32)
+        return c, v
+
+    def compute_extras(bb, meta):
+        """(n, 12) uint64, (n,) uint32 -> (n, EXTRA_C, 8, 8), (n, EXTRA_V) float32."""
+        n = len(meta)
+        chans = np.zeros((n, EXTRA_C, 8, 8), dtype=np.float32)
+        vals = np.zeros((n, EXTRA_V), dtype=np.float32)
+        if not HAS_REPS:
+            return chans, vals
+        for i in range(n):
+            c, v = eval_reps(record_to_board(bb[i], meta[i]))
+            chans[i] = c
+            vals[i] = v
+        return chans, vals
 
     ### LOAD MOVES ###
     with open(BASE / "allowed_moves.json", "r") as file:
@@ -273,6 +358,16 @@ def main():
         f"{N} records, {STEPS_PER_EPOCH} steps per epoch (per rank), {TOTAL_STEPS} total"
     )
 
+    # Check that the reps produce exactly the channel / param counts that were
+    # declared. Runs on every rank so a failure stops all of them together.
+    if HAS_REPS and N > 0:
+        c, v = eval_reps(record_to_board(records[0]["bb"], records[0]["meta"]))
+        if c.shape[0] != EXTRA_C or v.shape[0] != EXTRA_V:
+            raise ValueError(
+                f"Representations produce {c.shape[0]} extra channels and {v.shape[0]} "
+                f"extra params, but CHANNELS_SIZE/PARAM_SIZE imply {EXTRA_C} and {EXTRA_V}."
+            )
+
     # Sanity check: vectorised unpacking must agree with mask_to_bitmap
     if IS_MAIN:
         try:
@@ -297,15 +392,23 @@ def main():
         skipped = int((~valid).sum())
         if not valid.any():
             return (
-                torch.zeros(0, 12, 8, 8),
+                torch.zeros(0, CHANNELS_SIZE, 8, 8),
                 torch.zeros(0, PARAM_SIZE),
                 torch.zeros(0, dtype=torch.long),
                 torch.zeros(0, dtype=torch.long),
                 torch.tensor(skipped),
             )
+        bb_v = batch["bb"][valid]
+        meta_v = batch["meta"][valid]
+        board = unpack_boards(bb_v)
+        params = unpack_params(meta_v)
+        if HAS_REPS:
+            extra_c, extra_v = compute_extras(bb_v, meta_v)
+            board = np.concatenate([board, extra_c], axis=1)
+            params = np.concatenate([params, extra_v], axis=1)
         return (
-            torch.from_numpy(unpack_boards(batch["bb"][valid])),
-            torch.from_numpy(unpack_params(batch["meta"][valid])),
+            torch.from_numpy(board),
+            torch.from_numpy(params),
             torch.from_numpy(targets[valid]),
             torch.from_numpy(PROMO_TO_HEAD[promo_int[valid]]),
             torch.tensor(skipped),
@@ -348,7 +451,7 @@ def main():
 
     def find_latest():
         best = None
-        for p in (BASE / "models").glob("checkpoint_*_saturn_weights.pth"):
+        for p in MODEL_DIR.glob("checkpoint_*_saturn_weights.pth"):
             m = CKPT_RE.search(p.name)
             if m and (best is None or int(m.group(1)) > best[0]):
                 best = (int(m.group(1)), p)
@@ -362,7 +465,7 @@ def main():
 
     ### BUILD MODEL ###
     torch.manual_seed(SEED)
-    model = SaturnNetwork()
+    model = SaturnNetwork(input_channels=CHANNELS_SIZE, n_params=PARAM_SIZE)
 
     start_step = 0
     losses = []  # list of (step, avg_loss)
@@ -417,7 +520,7 @@ def main():
         )
         if DISTRIBUTED:
             dist.destroy_process_group()
-        sys.exit(0)
+        return True
 
     def save_plot():
         plt.clf()
@@ -425,13 +528,14 @@ def main():
             plt.plot([s for s, _ in losses], [l for _, l in losses])
         plt.xlabel("step")
         plt.ylabel("loss")
-        plt.savefig(BASE / "plots/losses_plot.png")
+        plt.title(name)
+        plt.savefig(MODEL_DIR / "losses_plot.png")
 
     def save_checkpoint(step):
         """Rank 0 writes; everyone waits. State file goes first so a weights file
         existing implies its optimizer state does too."""
         if IS_MAIN:
-            w = BASE / f"models/checkpoint_{step}_saturn_weights.pth"
+            w = MODEL_DIR / f"checkpoint_{step}_saturn_weights.pth"
             atomic_save(
                 {
                     "optimizer": optimizer.state_dict(),
@@ -443,7 +547,7 @@ def main():
                 w.with_name(f"checkpoint_{step}_saturn_state.pt"),
             )
             atomic_save(model.state_dict(), w)
-            (BASE / "latest_checkpoint.txt").write_text(str(w))
+            (MODEL_DIR / "latest_checkpoint.txt").write_text(str(w))
             save_plot()
             print(f"Saved model at step {step}{50 * ' '}")
         if DISTRIBUTED:
@@ -486,7 +590,7 @@ def main():
             if empty:
                 # Every record in this batch was invalid. All ranks must still run
                 # forward/backward or DDP deadlocks, so use a dummy batch with zero loss.
-                board = torch.zeros(2, 12, 8, 8)
+                board = torch.zeros(2, CHANNELS_SIZE, 8, 8)
                 params = torch.zeros(2, PARAM_SIZE)
                 move_target = torch.zeros(2, dtype=torch.long)
                 promo_target = torch.full((2,), -1, dtype=torch.long)
@@ -537,12 +641,12 @@ def main():
                     * (TOTAL_STEPS - step)
                 )
                 progress = (
-                    f"Epoch {epoch + 1}/{EPOCHS}, batch {step}/{TOTAL_STEPS}, "
+                    f"[{name}] Epoch {epoch + 1}/{EPOCHS}, batch {step}/{TOTAL_STEPS}, "
                     f"ETA: {fmt(eta)}, Current loss: {avg:.4f}{20 * ' '}"
                 )
                 if IS_MAIN:
                     print(progress, end=EOL, flush=True)
-                    with open(BASE / "progress.txt", "w") as f:
+                    with open(MODEL_DIR / "progress.txt", "w") as f:
                         f.write(progress)
                     losses.append((step, avg))
                 running_loss.zero_()
@@ -573,7 +677,7 @@ def main():
         if step != last_saved:
             save_checkpoint(step)
         log(
-            f"Resume with: --resume {BASE / f'models/checkpoint_{step}_saturn_weights.pth'}  (or --resume latest)"
+            f"Resume with: --resume {MODEL_DIR / f'checkpoint_{step}_saturn_weights.pth'}  (or --resume latest)"
         )
     else:
         sk = torch.tensor([records_skipped], device=device)
@@ -588,13 +692,14 @@ def main():
         if step != last_saved:
             save_checkpoint(step)  # lets `--resume latest` recognise a finished run
         if IS_MAIN:
-            atomic_save(model.state_dict(), BASE / "models/final_saturn_weights.pth")
+            atomic_save(model.state_dict(), MODEL_DIR / "final_saturn_weights.pth")
             save_plot()
             print("Saved and done!")
 
     if DISTRIBUTED:
         dist.barrier()
         dist.destroy_process_group()
+    return not stopped_early
 
 
 if __name__ == "__main__":

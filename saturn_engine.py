@@ -1,5 +1,6 @@
 import saturn_shared as saturn_shared
 from network import SaturnNetwork
+import tournament_helpers
 from util import mask_to_bitmap
 
 import json
@@ -9,19 +10,24 @@ from pathlib import Path
 
 
 class Engine:
-    def __init__(self, silent=False):
+    def __init__(self, silent=False, name="default/final_saturn_weights", reps=[]):
         self.silent = silent  # Do not print if silent
         self.board = saturn_shared.Board()
 
         with open(Path(__file__).resolve().parent / "allowed_moves.json", "r") as file:
             self.moves_list = json.load(file)
 
+        # Load model according to reps
+        all_reps = tournament_helpers.reps_strings_to_functions(reps)
+        n_channels, n_params, self.channel_reps, self.param_reps = (
+            tournament_helpers.count_channels_and_values_and_filter(all_reps)
+        )
+        self.model = SaturnNetwork(input_channels=n_channels, n_params=n_params)
+
         # Number of outputs is equal to the number of moves listed in allowed_moves
-        self.model = SaturnNetwork()
         self.model.load_state_dict(
-            # torch.load("models/final_saturn_weights.pth")
             torch.load(
-                Path(__file__).resolve().parent / "models/final_saturn_weights.pth",
+                Path(__file__).resolve().parent / f"models/{name}.pth",
                 map_location=torch.device("cpu"),
             )
         )  # Load weights
@@ -50,10 +56,20 @@ class Engine:
         # Translate bitboard numbers into 3D bitmap
         for channel in self.board.state:
             board.append(mask_to_bitmap(channel))
+
+        # Add extra channels
+        for channel_rep in self.channel_reps:
+            board.extend(channel_rep(self.board))
+
         board = torch.tensor(board, dtype=torch.float32)
         board = board.unsqueeze(0)
 
-        params = torch.tensor(self.buildParams(), dtype=torch.float32).unsqueeze(0)
+        # Create params
+        params = self.buildParams()
+        for param_rep in self.param_reps:
+            params.extend(param_rep(self.board))
+
+        params = torch.tensor(params, dtype=torch.float32).unsqueeze(0)
 
         move_logits, promotion_logits = self.model(board, params)
         sorted_moves = torch.argsort(move_logits[0], descending=True)
@@ -74,10 +90,6 @@ class Engine:
                     move += ["q", "n", "b", "r"][
                         torch.argmax(promotion_logits[0]).item()
                     ]
-
-                # Actually, do not perform update here. Update is sent back from server
-                # Perform move to update board
-                # self.board.update(move)
                 if not self.silent:
                     print(
                         f"\nSATURN: Decided on move: {move}. Discarded {moves_discarded} moves"
