@@ -1,5 +1,6 @@
 import saturn_shared as Shared
 import numpy as np
+from util import mask_to_bitmap
 
 ### HELPERS - NOT ACTUAL REPRESENTATIONS ###
 
@@ -127,7 +128,7 @@ def get_piece_at(board, rank, file):
 
 # Get all attackers
 def get_all_attackers(board, check_white_pieces, ignore_interference=False):
-    attack_map = np.zeros((8, 8))
+    attack_map = np.empty((8, 8), dtype=object)
     for rank in range(8):
         for file in Shared.File:
             pos = Shared.Position(file, rank, fromPositionParts=True)
@@ -139,16 +140,22 @@ def get_all_attackers(board, check_white_pieces, ignore_interference=False):
     return attack_map
 
 
+def count_attackers(attack_map):
+    return np.array(
+        [[len(cell) for cell in row] for row in attack_map], dtype=np.float32
+    )
+
+
 # Control heatmap
 def control_heatmap(board, check_white_pieces):
-    attackers = get_all_attackers(board, check_white_pieces)
-    return np.full(attackers.shape[:2], attackers.shape[2])
+    return count_attackers(get_all_attackers(board, check_white_pieces))
 
 
 # Beam heatmap
 def beam_heatmap(board, check_white_pieces):
-    attackers = get_all_attackers(board, check_white_pieces, ignore_interference=True)
-    return np.full(attackers.shape[:2], attackers.shape[2])
+    return count_attackers(
+        get_all_attackers(board, check_white_pieces, ignore_interference=True)
+    )
 
 
 # Value order for material heatmap, corresponding to channel order
@@ -172,9 +179,10 @@ def material_heatmap(board, check_white_pieces, lowest_value_only):
 
 
 def material_values(board):
-    scores = []
+    scores = [0, 0]
     for i, channels in enumerate([board.state[:6], board.state[6:]]):
         for c, channel in enumerate(channels):
+            num_pieces = 0
             while channel:
                 channel = channel & (channel - 1)
                 num_pieces += 1
@@ -197,15 +205,14 @@ def board_control(board, squares_controlled):
 def find_defended_and_under_defended_pieces(board):
     defended_pieces = []
     undefended_pieces = []
-    control = combined_control_heatmap(board)
+    control = combined_control_heatmap(board)[0]
     for col, channels in enumerate([board.state[:6], board.state[6:]]):
         defended_pieces.append([])
         undefended_pieces.append([])
         for c, channel in enumerate(channels):
             for position in board.getMaskPositions(channel):
                 if (
-                    control[position.rank - 1][position.file.value]
-                    * (1 + (int(col) * -2))
+                    control[position.rank][position.file.value] * (1 + (int(col) * -2))
                     > 0
                 ):
                     defended_pieces[col].append(VALUE_ORDER[c])
@@ -242,7 +249,7 @@ def combined_beam_heatmap(board):
 
 # Returns 2 channels
 def lowest_material_heatmap(board):
-    [
+    return [
         material_heatmap(board, True, lowest_value_only=True),
         material_heatmap(board, False, lowest_value_only=True),
     ]
@@ -250,7 +257,7 @@ def lowest_material_heatmap(board):
 
 # Returns 2 channels
 def separate_total_material_heatmap(board):
-    [
+    return [
         material_heatmap(board, True, lowest_value_only=False),
         material_heatmap(board, False, lowest_value_only=False),
     ]
@@ -258,7 +265,7 @@ def separate_total_material_heatmap(board):
 
 # Returns 1 channel
 def combined_total_material_heatmap(board):
-    [
+    return [
         material_heatmap(board, True, lowest_value_only=False)
         - material_heatmap(board, False, lowest_value_only=False)
     ]
@@ -289,7 +296,7 @@ def total_control_diff(board):  # A measure of activity difference
 # Returns 14 values
 def pp3wide(board):
     out = []
-    for white, channel in (board.state[0], board.state[6]):
+    for channel in (board.state[0], board.state[6]):
         pawns = board.getMaskPositions(channel)
         for n in range(7):
             if any(
@@ -297,9 +304,9 @@ def pp3wide(board):
                 for p1 in pawns
                 for p2 in pawns
             ):
-                out.append(True)
+                out.append(1)
             else:
-                out.append(False)
+                out.append(0)
     return out
 
 
@@ -307,8 +314,8 @@ def pp3wide(board):
 def king_escape_squares(board):
     out = []
     for king in [
-        board.getMaskPositions(board.state[5]),
-        board.getMaskPositions(board.state[11]),
+        board.getMaskPositions(board.state[5])[0],
+        board.getMaskPositions(board.state[11])[0],
     ]:
         escape_squares = 0
         for rel in [
@@ -321,10 +328,10 @@ def king_escape_squares(board):
             (1, 0),
             (1, 1),
         ]:
-            coords = (king.rank - 1 + rel[0], king.file.value + rel[1])
+            coords = (king.rank + rel[0], king.file.value + rel[1])
             if coords[0] < 0 or coords[0] > 7 or coords[1] < 0 or coords[1] > 7:
                 continue
-            new_position = Shared.Position(coords[0], coords[1])
+            new_position = Shared.Position(Shared.File(coords[1]), coords[0], True)
             legal, _ = board.moveLegal(f"{king}{new_position}")
             escape_squares += int(legal)
         out.append(escape_squares)
@@ -365,10 +372,10 @@ def passed_pawn_map(board):
     white_passers = [pawn for pawn in white_pawns if is_passed(pawn, black_pawns, 1)]
     black_passers = [pawn for pawn in black_pawns if is_passed(pawn, white_pawns, -1)]
 
-    heatmaps = [0, 0]
+    heatmaps = [np.zeros((8, 8), dtype=np.float32) for _ in range(2)]
     for col, passers in enumerate((white_passers, black_passers)):
         for pawn in passers:
-            heatmaps[col] &= board.positionToMask(pawn)
+            heatmaps[col][pawn.rank, pawn.file.value] = 1
 
     return heatmaps
 
@@ -391,7 +398,7 @@ def mobility_by_piece_type(board):
                         continue
 
                     dx = file - pos.file.value
-                    dy = rank - pos.rank
+                    dy = rank - (pos.rank)
 
                     if get_piece_at(board, rank, file) is not None:
                         occupied = get_piece_at(board, rank, file)
@@ -662,7 +669,7 @@ def king_distance_heatmap(board):
         for rank in range(8):
             for file in range(8):
                 heatmap[rank, file] = max(
-                    abs(rank - king.rank), abs(file - king.file.value)
+                    abs(rank - (king.rank)), abs(file - king.file.value)
                 )
 
         heatmaps.append(heatmap)
