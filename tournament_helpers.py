@@ -56,6 +56,7 @@ def reps_strings_to_functions(rep_strings):
                 functions.append(Reps.open_files)
             case "king_distance_heatmap":
                 functions.append(Reps.king_distance_heatmap)
+    return functions
 
 
 def count_channels_and_values_and_filter(reps):

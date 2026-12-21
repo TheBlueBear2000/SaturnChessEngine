@@ -6,7 +6,7 @@ ROUND = 1
 
 with open(
     Path(__file__).resolve().parent
-    / f"representation_search/representation_search/{ROUND}.json",
+    / f"representation_search/tournaments_configs/{ROUND}.json",
     "r",
 ) as file:
     tournament_config = json.load(file)
