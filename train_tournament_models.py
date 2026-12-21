@@ -13,4 +13,4 @@ with open(
 
 # Train all models
 for competitor in tournament_config["competitors"]:
-    train(competitor["reps"], competitor["name"])
+    train(competitor["reps"], competitor["name"], verbose=False)

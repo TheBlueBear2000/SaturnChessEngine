@@ -25,7 +25,7 @@ Note: BATCH_SIZE is *per GPU*; the effective batch is BATCH_SIZE * world size.
 """
 
 
-def main(representations_strings=[], name="default"):
+def main(representations_strings=[], name="default", verbose=True):
     import argparse
     import json
     import os
@@ -133,11 +133,11 @@ def main(representations_strings=[], name="default"):
         NUM_WORKERS = min(2, max(0, cpus - 1))
     torch.set_num_threads(2 if device.type == "cuda" else max(1, cpus - NUM_WORKERS))
 
-    def log(*a, **k):
-        if IS_MAIN:
+    def log(skip_verbose=False, *a, **k):
+        if IS_MAIN and (verbose or skip_verbose):
             print(*a, **k)
 
-    log(f"Starting model '{name}'...")
+    log(f"Starting model '{name}'...", skip_verbose=True)
     log(
         f"World size {WORLD}, device {device}, {NUM_WORKERS} loader workers/rank, "
         f"bf16 autocast: {USE_AMP}"
@@ -375,7 +375,9 @@ def main(representations_strings=[], name="default"):
                 [np.array(mask_to_bitmap(int(c))) for c in records[0]["bb"]],
                 dtype=np.float32,
             ).reshape(12, 8, 8)
-            if not np.array_equal(ref, unpack_boards(np.array(records[:1]["bb"]))[0]):
+            if verbose and not np.array_equal(
+                ref, unpack_boards(np.array(records[:1]["bb"]))[0]
+            ):
                 print("WARNING: unpack_boards disagrees with mask_to_bitmap!")
         except Exception as e:
             print(f"Could not verify bitmap ordering against mask_to_bitmap: {e}")
@@ -549,7 +551,8 @@ def main(representations_strings=[], name="default"):
             atomic_save(model.state_dict(), w)
             (MODEL_DIR / "latest_checkpoint.txt").write_text(str(w))
             save_plot()
-            print(f"Saved model at step {step}{50 * ' '}")
+            if verbose:
+                print(f"Saved model at step {step}{50 * ' '}")
         if DISTRIBUTED:
             dist.barrier()
 
@@ -645,7 +648,8 @@ def main(representations_strings=[], name="default"):
                     f"ETA: {fmt(eta)}, Current loss: {avg:.4f}{20 * ' '}"
                 )
                 if IS_MAIN:
-                    print(progress, end=EOL, flush=True)
+                    if verbose:
+                        print(progress, end=EOL, flush=True)
                     with open(MODEL_DIR / "progress.txt", "w") as f:
                         f.write(progress)
                     losses.append((step, avg))
@@ -673,7 +677,10 @@ def main(representations_strings=[], name="default"):
             break
 
     if stopped_early:
-        log(f"\nStop requested (time limit / signal) at step {step}. Saving...")
+        log(
+            f"\nStop requested (time limit / signal) at step {step}. Saving...",
+            skip_verbose=True,
+        )
         if step != last_saved:
             save_checkpoint(step)
         log(
@@ -687,14 +694,16 @@ def main(representations_strings=[], name="default"):
         log(
             f"Training complete! Final loss: {loss.item():.4f}. {int(sk.item())} records skipped (move not in allowed list).\n"
             f"Total time taken: {fmt((datetime.now() - training_start).total_seconds())}\n"
-            f"Saving..."
+            f"Saving...",
+            skip_verbose=True,
         )
         if step != last_saved:
             save_checkpoint(step)  # lets `--resume latest` recognise a finished run
         if IS_MAIN:
             atomic_save(model.state_dict(), MODEL_DIR / "final_saturn_weights.pth")
             save_plot()
-            print("Saved and done!")
+            if verbose:
+                print("Saved and done!")
 
     if DISTRIBUTED:
         dist.barrier()
