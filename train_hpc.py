@@ -133,7 +133,7 @@ def main(representations_strings=[], name="default", verbose=True):
         NUM_WORKERS = min(2, max(0, cpus - 1))
     torch.set_num_threads(2 if device.type == "cuda" else max(1, cpus - NUM_WORKERS))
 
-    def log(skip_verbose=False, *a, **k):
+    def log(*a, skip_verbose=False, **k):
         if IS_MAIN and (verbose or skip_verbose):
             print(*a, **k)
 
