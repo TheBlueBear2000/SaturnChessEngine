@@ -83,7 +83,7 @@ def main(representations_strings=[], name="default", verbose=True):
     parser.add_argument(
         "--resume",
         default=None,
-        help="path to a checkpoint_<step>_saturn_weights.pth, or 'latest'",
+        help="path to a checkpoint_<step>_weights.pth, or 'latest'",
     )
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument(
@@ -451,11 +451,11 @@ def main(representations_strings=[], name="default", verbose=True):
                 yield prepare(chunk[off : off + BATCH_SIZE])
 
     ### CHECKPOINT HELPERS ###
-    CKPT_RE = re.compile(r"checkpoint_(\d+)_saturn_weights\.pth$")
+    CKPT_RE = re.compile(r"checkpoint_(\d+)_weights\.pth$")
 
     def find_latest():
         best = None
-        for p in MODEL_DIR.glob("checkpoint_*_saturn_weights.pth"):
+        for p in MODEL_DIR.glob("checkpoint_*_weights.pth"):
             m = CKPT_RE.search(p.name)
             if m and (best is None or int(m.group(1)) > best[0]):
                 best = (int(m.group(1)), p)
@@ -539,7 +539,7 @@ def main(representations_strings=[], name="default", verbose=True):
         """Rank 0 writes; everyone waits. State file goes first so a weights file
         existing implies its optimizer state does too."""
         if IS_MAIN:
-            w = MODEL_DIR / f"checkpoint_{step}_saturn_weights.pth"
+            w = MODEL_DIR / f"checkpoint_{step}_weights.pth"
             atomic_save(
                 {
                     "optimizer": optimizer.state_dict(),
@@ -548,7 +548,7 @@ def main(representations_strings=[], name="default", verbose=True):
                     "world_size": WORLD,
                     "batch_size": BATCH_SIZE,
                 },
-                w.with_name(f"checkpoint_{step}_saturn_state.pt"),
+                w.with_name(f"checkpoint_{step}_state.pt"),
             )
             atomic_save(model.state_dict(), w)
             (MODEL_DIR / "latest_checkpoint.txt").write_text(str(w))
@@ -686,7 +686,7 @@ def main(representations_strings=[], name="default", verbose=True):
         if step != last_saved:
             save_checkpoint(step)
         log(
-            f"Resume with: --resume {MODEL_DIR / f'checkpoint_{step}_saturn_weights.pth'}  (or --resume latest)"
+            f"Resume with: --resume {MODEL_DIR / f'checkpoint_{step}_weights.pth'}  (or --resume latest)"
         )
     else:
         sk = torch.tensor([records_skipped], device=device)
@@ -702,7 +702,7 @@ def main(representations_strings=[], name="default", verbose=True):
         if step != last_saved:
             save_checkpoint(step)  # lets `--resume latest` recognise a finished run
         if IS_MAIN:
-            atomic_save(model.state_dict(), MODEL_DIR / "final_saturn_weights.pth")
+            atomic_save(model.state_dict(), MODEL_DIR / f"{name}_final.pth")
             save_plot()
             if verbose:
                 print("Saved and done!")

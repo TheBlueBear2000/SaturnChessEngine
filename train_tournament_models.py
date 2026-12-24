@@ -2,7 +2,7 @@ from train_hpc import main as train
 
 from pathlib import Path
 import json
-from datetime import datetime as time
+from datetime import datetime
 import os
 import torch
 import torch.distributed as dist
@@ -33,7 +33,7 @@ finally:
     if dist.is_initialized():
         dist.destroy_process_group()
 
-time_taken = time.now() - training_start_time
+time_taken = datetime.now() - training_start
 
 if not had_issues:
     print("All models finished training successfully")
