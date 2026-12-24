@@ -114,8 +114,10 @@ def main(representations_strings=[], name="default", verbose=True):
         torch.backends.cudnn.benchmark = True
     else:
         device = torch.device("cpu")
-    if DISTRIBUTED:
+    OWNS_PG = False
+    if DISTRIBUTED and not dist.is_initialized():
         dist.init_process_group("nccl" if device.type == "cuda" else "gloo")
+        OWNS_PG = True
 
     USE_AMP = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
@@ -520,7 +522,7 @@ def main(representations_strings=[], name="default", verbose=True):
         log(
             f"Step {start_step} >= total steps {TOTAL_STEPS}: training already finished."
         )
-        if DISTRIBUTED:
+        if DISTRIBUTED and OWNS_PG:
             dist.destroy_process_group()
         return True
 
@@ -705,7 +707,7 @@ def main(representations_strings=[], name="default", verbose=True):
             if verbose:
                 print("Saved and done!")
 
-    if DISTRIBUTED:
+    if DISTRIBUTED and OWNS_PG:
         dist.barrier()
         dist.destroy_process_group()
     return not stopped_early
