@@ -22,7 +22,12 @@ class Engine:
         n_channels, n_params, self.channel_reps, self.param_reps = (
             tournament_helpers.count_channels_and_values_and_filter(all_reps)
         )
-        self.model = SaturnNetwork(input_channels=n_channels, n_params=n_params)
+        self.model = SaturnNetwork(
+            input_channels=CHANNELS_SIZE,
+            n_params=PARAM_SIZE,
+            channel_reps=[f.__name__ for f in self.channel_reps],
+            value_reps=[f.__name__ for f in self.param_reps],
+        )
 
         # Number of outputs is equal to the number of moves listed in allowed_moves
         self.model.load_state_dict(

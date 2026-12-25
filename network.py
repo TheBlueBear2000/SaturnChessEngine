@@ -30,14 +30,15 @@ def build_move_tables(allowed_moves, board_is_rotated=BOARD_IS_ROTATED):
     return white_idx, black_idx
 
 
-def normalise_inputs(image, params):
+def normalise_inputs(image, params, ch_src, ch_sign, p_src, p_sign):
     """Return inputs in the side-to-move-is-white frame, plus the white-to-move mask."""
     white = params[:, TURN_IDX] > 0.5
-    flipped = image[:, COLOR_SWAP].flip(dims=[2])
+
+    flipped = image[:, ch_src] * ch_sign.view(1, -1, 1, 1).to(image.dtype)
+    flipped = flipped.flip(dims=[2])
     image = torch.where(white.view(-1, 1, 1, 1), image, flipped)
 
-    p_black = params.clone()
-    p_black[:, 0:4] = params[:, CASTLE_SWAP]
+    p_black = params[:, p_src] * p_sign.to(params.dtype)
     p_black[:, TURN_IDX] = 1.0
     params = torch.where(white.view(-1, 1), params, p_black)
     return image, params, white
@@ -74,7 +75,7 @@ def calculate_param_encoder_width(target_params, n_params, d_model=128, multiple
 
 
 def normalise_image(image, params):
-    # image: (B, C, 8, 8), params: (B, n_params); params[:, 5] is whiteMove.
+    # image: (B, C, 8, 8), params: (B, n_params); params[:, 4] is whiteMove.
     # Mirror (flip ranks) only the samples where the model plays black.
     white_move = params[:, 4].bool().view(-1, 1, 1, 1)
     return torch.where(white_move, image, image.flip(dims=[2]))
@@ -117,9 +118,14 @@ class ResidualBlock(nn.Module):
         return self.relu(x + residual)
 
 
+from flip_specs import build_flip_tables
+
+
 class SaturnNetwork(nn.Module):
     def __init__(
         self,
+        channel_reps=(),
+        value_reps=(),
         target_params=5_100_000,
         target_encoder_params=565_000,
         input_channels=12,
@@ -132,6 +138,19 @@ class SaturnNetwork(nn.Module):
         param_fraction=None,
     ):
         super().__init__()
+
+        ch_src, ch_sign, p_src, p_sign = build_flip_tables(channel_reps, value_reps)
+
+        assert len(ch_src) == input_channels and len(p_src) == n_params, (
+            f"flip tables give {len(ch_src)}/{len(p_src)} but network expects "
+            f"{input_channels}/{n_params}"
+        )
+
+        # persistent=False keeps state_dict keys unchanged, so old checkpoints still load
+        self.register_buffer("ch_src", ch_src, persistent=False)
+        self.register_buffer("ch_sign", ch_sign, persistent=False)
+        self.register_buffer("p_src", p_src, persistent=False)
+        self.register_buffer("p_sign", p_sign, persistent=False)
 
         cnn_budget, param_budget = split_encoder_budget(
             target_encoder_params,
@@ -217,7 +236,9 @@ class SaturnNetwork(nn.Module):
         self.total_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
 
     def forward(self, raw_image, params):
-        image, params, white = normalise_inputs(raw_image, params)
+        image, params, white = normalise_inputs(
+            raw_image, params, self.ch_src, self.ch_sign, self.p_src, self.p_sign
+        )
         B = image.shape[0]
 
         x = self.board_projection(self.cnn(image))

@@ -1,5 +1,74 @@
 import saturn_shared as Shared
 import alternative_representations as Reps
+import torch
+
+
+def _swap_halves(n):  # first n <-> last n
+    return [((i + n) % (2 * n), 1) for i in range(2 * n)]
+
+
+_SWAP2 = [(1, 1), (0, 1)]  # white plane <-> black plane
+_NEG1 = [(0, -1)]  # white-minus-black plane: negate
+_KEEP1 = [(0, 1)]
+
+CHANNEL_FLIP = {
+    "seperate_control_heatmap": _SWAP2,
+    "combined_control_heatmap": _NEG1,
+    "seperate_beam_heatmap": _SWAP2,
+    "combined_beam_heatmap": _NEG1,
+    "lowest_material_heatmap": _SWAP2,
+    "separate_total_material_heatmap": _SWAP2,
+    "combined_total_material_heatmap": _NEG1,
+    "passed_pawn_map": _SWAP2,
+    "hanging_pieces_heatmap": _SWAP2,
+    "pin_heatmap": _SWAP2,
+    "isolated_pawn_heatmap": _SWAP2,
+    "doubled_pawn_heatmap": _SWAP2,
+    "pawn_protection_heatmap": _SWAP2,
+    "outpost_heatmap": _SWAP2,
+    "open_files": [(0, 1), (2, 1), (1, 1)],  # open, white_semi <-> black_semi
+    "king_distance_heatmap": _SWAP2,
+}
+
+VALUE_FLIP = {
+    "material_diff": _NEG1,
+    "total_material": _KEEP1,
+    "squares_control_diff": _NEG1,
+    "total_control_diff": _NEG1,
+    "pp3wide": _swap_halves(7),
+    "king_escape_squares": _SWAP2,
+    "piece_defence_num": [(2, 1), (3, 1), (0, 1), (1, 1)],
+    "piece_defence_material": [(2, 1), (3, 1), (0, 1), (1, 1)],
+    "mobility_by_piece_type": _swap_halves(6),
+}
+
+
+def build_flip_tables(channel_rep_names=(), value_rep_names=(), base_c=12, base_p=13):
+    """Return (ch_src, ch_sign, p_src, p_sign). Order must match the order
+    channel_reps / value_reps are evaluated in (it does: both keep config order)."""
+    ch = [(c, 1) for c in range(base_c)]
+    p = [(i, 1) for i in range(base_p)]
+    # base channels: the colour swap, applied in network.py's COLOR_SWAP order
+    ch = [(c, 1) for c in list(range(6, 12)) + list(range(6))]
+    p[0:4] = [(2, 1), (3, 1), (0, 1), (1, 1)]  # castling swap
+
+    off = base_c
+    for n in channel_rep_names:
+        spec = CHANNEL_FLIP[n]  # KeyError = rep missing a flip rule (good)
+        ch += [(off + s, sg) for s, sg in spec]
+        off += len(spec)
+    off = base_p
+    for n in value_rep_names:
+        spec = VALUE_FLIP[n]
+        p += [(off + s, sg) for s, sg in spec]
+        off += len(spec)
+
+    return (
+        torch.tensor([s for s, _ in ch], dtype=torch.long),
+        torch.tensor([g for _, g in ch], dtype=torch.float32),
+        torch.tensor([s for s, _ in p], dtype=torch.long),
+        torch.tensor([g for _, g in p], dtype=torch.float32),
+    )
 
 
 def reps_strings_to_functions(rep_strings):

@@ -469,7 +469,12 @@ def main(representations_strings=[], name="default", verbose=True):
 
     ### BUILD MODEL ###
     torch.manual_seed(SEED)
-    model = SaturnNetwork(input_channels=CHANNELS_SIZE, n_params=PARAM_SIZE)
+    model = SaturnNetwork(
+        input_channels=CHANNELS_SIZE,
+        n_params=PARAM_SIZE,
+        channel_reps=[f.__name__ for f in channel_reps],
+        value_reps=[f.__name__ for f in value_reps],
+    )
 
     start_step = 0
     losses = []  # list of (step, avg_loss)
