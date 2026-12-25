@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 from pathlib import Path
 import json
+from tournament_helpers import build_flip_tables
 
 # Constants for board rotation
 TURN_IDX = 4  # params[:, 4] = white to move
@@ -116,9 +117,6 @@ class ResidualBlock(nn.Module):
         x = self.relu(self.bn1(self.conv1(x)))
         x = self.bn2(self.conv2(x))
         return self.relu(x + residual)
-
-
-from flip_specs import build_flip_tables
 
 
 class SaturnNetwork(nn.Module):
